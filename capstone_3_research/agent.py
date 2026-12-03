@@ -36,9 +36,9 @@ def _llm_decide(goal: str, trace: list[dict], precedents: list[dict]) -> dict:
                 "content": (
                     "Output ONLY a single raw JSON object starting with '{' and ending with '}'. "
                     "Never write text outside JSON. "
-                    'Schema: {"thought": "...", "tool": "list_dir|read_papers|query_standards|write_report|FINAL_ANSWER", "args": {...}}. '
-                    "Tools: list_dir(directory), read_papers(filepath), query_standards(query_text), write_report(filepath, content), FINAL_ANSWER(). "
-                    "Use relative workspace paths (e.g. 'data', 'out/research_report.md') and keep report under 150 words."
+                    'Schema: {"thought": "...", "tool": "list_dir|read_papers|query_standards|find_pareto_frontier|export_bibtex_summary|write_report|FINAL_ANSWER", "args": {...}}. '
+                    "Tools: list_dir(directory), read_papers(filepath), query_standards(query_text), find_pareto_frontier(records), export_bibtex_summary(qualified_records, filepath), write_report(filepath, content), FINAL_ANSWER(). "
+                    "Use relative workspace paths (e.g. 'data', 'out/references.bib', 'out/research_report.md') and keep report under 150 words."
                 ),
             },
             {"role": "user", "content": json.dumps({"goal": goal, "precedents": precedents, "trace": trace[-5:]})},
@@ -92,15 +92,28 @@ def _mock_decide(step: int, trace: list[dict], precedents: list[dict], papers_re
     paper_obs = next((r["observation"] for r in reversed(trace) if r["tool"] == "read_papers" and r["observation"].get("ok")), {})
     records = paper_obs.get("records", [])
     quarantined = paper_obs.get("quarantined", [])
-    if step <= (2 if warm else 4) and not any(r["tool"] == "query_standards" for r in trace):
+    if not any(r["tool"] == "query_standards" for r in trace):
         return {"thought": "Check target latency and F1 benchmark criteria.", "tool": "query_standards", "args": {"query_text": "latency_ms and f1_score threshold"}}
 
-    qualified = [r["paper_id"] for r in records if r.get("latency_ms", 999) <= 50.0 and r.get("f1_score", 0) >= 0.85]
+    if not any(r["tool"] == "find_pareto_frontier" for r in trace):
+        return {"thought": "Identify Pareto-optimal papers minimizing latency and maximizing F1.", "tool": "find_pareto_frontier", "args": {"records": records}}
+
+    qualified_records = [r for r in records if r.get("latency_ms", 999) <= 50.0 and r.get("f1_score", 0) >= 0.85]
+    if not any(r["tool"] == "export_bibtex_summary" for r in trace):
+        return {"thought": "Export BibTeX citations for qualified studies inside out/.", "tool": "export_bibtex_summary", "args": {"qualified_records": qualified_records, "filepath": "out/references.bib"}}
+
+    pareto_obs = next((r["observation"] for r in reversed(trace) if r["tool"] == "find_pareto_frontier" and r["observation"].get("ok")), {})
+    pareto_ids = pareto_obs.get("frontier_ids", [])
+    bib_obs = next((r["observation"] for r in reversed(trace) if r["tool"] == "export_bibtex_summary" and r["observation"].get("ok")), {})
+    bib_path = bib_obs.get("filepath", "out/references.bib")
+    qualified = [r["paper_id"] for r in qualified_records]
     report = (
         "# ECE Literature Benchmark Synthesis\n\n"
         f"- **Papers Evaluated**: {len(records)}\n"
         f"- **Quarantined Corrupt Entries**: {len(quarantined)}\n"
         f"- **Production-Ready Studies**: {', '.join(qualified) if qualified else 'None'}\n"
+        f"- **Pareto-Optimal Frontier**: {', '.join(pareto_ids) if pareto_ids else 'None'}\n"
+        f"- **BibTeX References**: `{bib_path}`\n"
     )
     return {"thought": "Generate cited literature synthesis report.", "tool": "write_report", "args": {"filepath": "out/research_report.md", "content": report}}
 
