@@ -56,13 +56,15 @@ def test_find_pareto_frontier_dominance_ties_and_invalid_metrics(tmp_path: Path)
         {"paper_id": "P_INF", "latency_ms": 1.0, "f1_score": float("inf")},
         {"paper_id": "P_NULL", "latency_ms": None, "f1_score": 0.95},
         {"paper_id": "P_BOOL", "latency_ms": True, "f1_score": 0.95},
+        {"paper_id": "P_NEG_LAT", "latency_ms": -2.0, "f1_score": 0.99},
+        {"paper_id": "P_OOR_F1", "latency_ms": 1.0, "f1_score": 1.25},
         "not_a_dict",
     ]
     res = find_pareto_frontier(tmp_path, records)
     assert res["ok"] is True
     assert res["frontier_ids"] == ["P_FAST", "P_BALANCED_1", "P_BALANCED_TIE", "P_HIGH_F1"]
     assert res["evaluated"] == 6
-    assert len(res["skipped"]) == 6
+    assert len(res["skipped"]) == 8
 
     empty_res = find_pareto_frontier(tmp_path, [])
     assert empty_res["ok"] is True
@@ -112,13 +114,20 @@ def test_export_bibtex_summary_formatting_and_out_sandboxing(tmp_path: Path):
     assert "latency_ms=22.80, f1_score=0.960, sram_kb=196, power_mw=64.0" in bib_text
 
     # Reject paths outside out/, traversals, and invalid inputs
-    for bad_path in ("../../evil.bib", "../evil.bib", "data/evil.bib", "root_level.bib", str(tmp_path / "out" / "abs.bib"), "out", None, float("nan")):
+    for bad_path in ("../../evil.bib", "out/../../evil.bib", "../evil.bib", "data/evil.bib", "root_level.bib", "NaN", str(tmp_path / "out" / "abs.bib"), "out", None, float("nan")):
         bad_res = export_bibtex_summary(tmp_path, qualified, bad_path)  # type: ignore[arg-type]
         assert bad_res["ok"] is False
 
-    for bad_records in (None, "NaN", {"not": "list"}):
+    for bad_records in (None, "NaN", float("nan"), {"not": "list"}, 123):
         bad_rec_res = export_bibtex_summary(tmp_path, bad_records, "out/bad.bib")  # type: ignore[arg-type]
         assert bad_rec_res["ok"] is False
+        assert bad_rec_res["error"] == "SchemaError"
+
+    nested = export_bibtex_summary(tmp_path, qualified + ["malformed_entry"], "out/sub/nested.bib")  # type: ignore[list-item]
+    assert nested["ok"] is True
+    assert nested["entries_exported"] == 2
+    assert len(nested["skipped"]) == 1
+    assert (tmp_path / "out" / "sub" / "nested.bib").is_file()
 
 
 def test_hardening_read_papers_list_dir_and_write_report(tmp_path: Path):
@@ -146,6 +155,8 @@ def test_hardening_read_papers_list_dir_and_write_report(tmp_path: Path):
                 {"paper_id": "BAD_NULL", "latency_ms": 10.0, "f1_score": None},
                 {"paper_id": "BAD_MISSING", "latency_ms": 10.0},
                 {"paper_id": "BAD_BOOL", "latency_ms": False, "f1_score": 0.9},
+                {"paper_id": "BAD_NEG_LAT", "latency_ms": -1.5, "f1_score": 0.9},
+                {"paper_id": "BAD_OOR_F1", "latency_ms": 10.0, "f1_score": 1.4},
                 {"paper_id": ""},
             ]
         ),
@@ -154,7 +165,7 @@ def test_hardening_read_papers_list_dir_and_write_report(tmp_path: Path):
     mixed = read_papers(tmp_path, "data/mixed.json")
     assert mixed["ok"] is True
     assert len(mixed["records"]) == 1
-    assert len(mixed["quarantined"]) == 5
+    assert len(mixed["quarantined"]) == 7
 
     for bad_fp in ("../../etc/passwd", "../outside.json", None, float("nan"), ""):
         res = read_papers(tmp_path, bad_fp)  # type: ignore[arg-type]
@@ -167,8 +178,8 @@ def test_hardening_read_papers_list_dir_and_write_report(tmp_path: Path):
 
     assert list_dir(tmp_path, ".")["ok"] is True
 
-    # write_report hardening
-    for bad_fp in ("../../escape.md", "../escape.md", str(tmp_path / "abs.md"), None, float("nan"), ""):
+    # write_report hardening (strictly inside workdir/out/)
+    for bad_fp in ("../../escape.md", "out/../../escape.md", "../escape.md", "root.md", "data/escape.md", "NaN", "out", str(tmp_path / "abs.md"), None, float("nan"), ""):
         res = write_report(tmp_path, bad_fp, "hello")  # type: ignore[arg-type]
         assert res["ok"] is False
 
@@ -179,3 +190,19 @@ def test_hardening_read_papers_list_dir_and_write_report(tmp_path: Path):
     ok_write = write_report(tmp_path, "out/good.md", "# Good\n")
     assert ok_write["ok"] is True
     assert (tmp_path / "out" / "good.md").read_text(encoding="utf-8") == "# Good\n"
+
+
+def test_real_dataset_bad_row_isolation_and_pareto_filtering(tmp_path: Path):
+    shutil.copytree(Path(__file__).resolve().parent / "data", tmp_path / "data")
+    papers = read_papers(tmp_path, "data/paper_abstracts.json")
+    assert papers["ok"] is True
+    quarantined_ids = {row["paper_id"] for row in papers["quarantined"]}
+    assert quarantined_ids == {"ECE-2025-116", "ECE-2025-117"}
+
+    pareto = find_pareto_frontier(tmp_path, papers["records"])
+    assert pareto["ok"] is True
+    frontier_ids = set(pareto["frontier_ids"])
+    for dominated_id in ("ECE-2025-102", "ECE-2025-106", "ECE-2025-109", "ECE-2025-111", "ECE-2025-113"):
+        assert dominated_id not in frontier_ids
+    for optimal_id in ("ECE-2025-108", "ECE-2025-104", "ECE-2025-114", "ECE-2025-105", "ECE-2025-112", "ECE-2025-101", "ECE-2025-103", "ECE-2025-107"):
+        assert optimal_id in frontier_ids

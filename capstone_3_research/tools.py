@@ -61,6 +61,23 @@ def _is_finite_number(val: object) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
 
 
+def _validate_paper_metrics(row: dict) -> str | None:
+    """Return a quarantine reason if required or optional metrics are invalid/out of range."""
+    lat = row.get("latency_ms")
+    f1 = row.get("f1_score")
+    if not (_is_finite_number(lat) and _is_finite_number(f1)):
+        return "NaN_or_non_numeric"
+    if float(lat) < 0.0 or not (0.0 <= float(f1) <= 1.0):
+        return "out_of_range"
+    for field in ("sram_kb", "power_mw"):
+        if field in row and row[field] is not None:
+            if not _is_finite_number(row[field]):
+                return "NaN_or_non_numeric"
+            if float(row[field]) < 0.0:
+                return "out_of_range"
+    return None
+
+
 def _sanitize_bib_value(val: object) -> str:
     """Normalize text for safe inclusion inside BibTeX braced fields."""
     text = " ".join(str(val).split())
@@ -142,9 +159,9 @@ def read_papers(workdir: Path, filepath: str) -> dict:
             if not isinstance(row, dict) or not isinstance(row.get("paper_id"), str) or not row["paper_id"].strip():
                 quarantined.append({"index": idx, "reason": "malformed_row"})
                 continue
-            vals = [row.get("latency_ms"), row.get("f1_score")]
-            if any(not _is_finite_number(v) for v in vals):
-                quarantined.append({"index": idx, "paper_id": row.get("paper_id"), "reason": "NaN_or_non_numeric"})
+            reason = _validate_paper_metrics(row)
+            if reason is not None:
+                quarantined.append({"index": idx, "paper_id": row.get("paper_id"), "reason": reason})
                 continue
             valid.append(row)
         return {"ok": True, "filepath": filepath, "records": valid, "quarantined": quarantined}
@@ -173,9 +190,9 @@ def query_standards(workdir: Path, query_text: str) -> dict:
 
 
 def write_report(workdir: Path, filepath: str, content: str) -> dict:
-    """Write a Markdown or text report safely inside workdir."""
+    """Write a Markdown or text report strictly inside workdir/out/."""
     try:
-        target = _resolve_safe(workdir, filepath)
+        target = _resolve_safe(workdir, filepath, subdir="out")
         if not isinstance(content, str):
             return {"ok": False, "error": "TypeError", "detail": "Report content must be a string."}
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -197,10 +214,9 @@ def find_pareto_frontier(workdir: Path, records: list[dict]) -> dict:
             if not isinstance(row, dict):
                 skipped.append({"index": idx, "reason": "malformed_row"})
                 continue
-            lat = row.get("latency_ms")
-            f1 = row.get("f1_score")
-            if not (_is_finite_number(lat) and _is_finite_number(f1)):
-                skipped.append({"index": idx, "paper_id": row.get("paper_id"), "reason": "NaN_or_non_numeric"})
+            reason = _validate_paper_metrics(row)
+            if reason is not None:
+                skipped.append({"index": idx, "paper_id": row.get("paper_id"), "reason": reason})
                 continue
             valid.append(row)
 
@@ -290,8 +306,8 @@ TOOL_SCHEMAS = {
         "args": {"query_text": "Natural-language query string for benchmark thresholds."},
     },
     "write_report": {
-        "description": "Write a Markdown or text synthesis report inside the workspace.",
-        "args": {"filepath": "Relative output file path.", "content": "Report text content."},
+        "description": "Write a Markdown or text synthesis report strictly inside workdir/out/.",
+        "args": {"filepath": "Relative output file path under out/ (e.g. 'out/research_report.md').", "content": "Report text content."},
     },
     "find_pareto_frontier": {
         "description": "Filter paper records to the non-dominated Pareto frontier minimizing latency_ms and maximizing f1_score.",

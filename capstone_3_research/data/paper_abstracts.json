@@ -178,5 +178,29 @@
     "sram_kb": 2048,
     "power_mw": 580.0,
     "status": "latency_exceeded"
+  },
+  {
+    "paper_id": "ECE-2025-116",
+    "title": "Corrupted Telemetry Logger With Missing Latency",
+    "authors": "U. Nair and B. Patel",
+    "year": 2025,
+    "venue": "IEEE Sensors Letters",
+    "latency_ms": null,
+    "f1_score": 0.90,
+    "sram_kb": 84,
+    "power_mw": 24.0,
+    "status": "malformed_null_latency"
+  },
+  {
+    "paper_id": "ECE-2025-117",
+    "title": "Unparsed Benchmark Abstract With NaN F1",
+    "authors": "G. Vance and K. Osei",
+    "year": 2025,
+    "venue": "Proceedings of IEEE EdgeSys",
+    "latency_ms": 19.5,
+    "f1_score": "NaN",
+    "sram_kb": 128,
+    "power_mw": 42.0,
+    "status": "malformed_nan_f1"
   }
 ]
